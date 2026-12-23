@@ -2,20 +2,24 @@
 const ActivityLog = require("../models/ActivityLog");
 
 /**
- * Middleware do automatycznego logowania akcji użytkownika
+ * Zapisuje akcję użytkownika w logu aktywności. Nigdy nie rzuca wyjątku.
+ *
+ * actor (opcjonalnie): { id, username } - dla akcji bez sesji, np. nieudane
+ * logowanie na istniejące konto. Domyślnie bierzemy użytkownika z sesji.
  */
-const logActivity = async (req, action, description = "", metadata = {}) => {
+const logActivity = async (req, action, description = "", metadata = {}, actor = null) => {
     try {
-        if (!req.session?.user?.id) return; // Nie loguj anonimowych
+        const who = actor || req.session?.user;
+        if (!who?.id) return; // Nie loguj anonimowych
 
-        const ip = req.ip || req.connection.remoteAddress;
-        const userAgent = req.get("User-Agent") || "Unknown";
+        const ip = req.ip || req.socket?.remoteAddress;
+        const userAgent = (req.get("User-Agent") || "Unknown").slice(0, 300);
 
         await ActivityLog.create({
-            userId: req.session.user.id,
-            username: req.session.user.username,
+            userId: who.id,
+            username: who.username,
             action,
-            description,
+            description: String(description).slice(0, 300),
             metadata: {
                 ipAddress: ip,
                 userAgent,
