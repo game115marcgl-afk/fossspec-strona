@@ -5,6 +5,7 @@ const MongoStore = require("connect-mongo");
 const path = require("path");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
+const mongoose = require("mongoose");
 
 const authRoutes = require("./routes/authRoutes");
 const threadRoutes = require("./routes/threadRoutes");
@@ -27,28 +28,26 @@ app.use(
                 "connect-src": ["'self'"],
                 "img-src": ["'self'", "data:", "https:"],
                 "style-src": ["'self'", "https:", "'unsafe-inline'"],
-            },
-        },
+                "font-src": ["'self'", "https:"]
+            }
+        }
     })
 );
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 app.use(sanitizeBody);
 
-if (!process.env.SESSION_SECRET) {
-    throw new Error("Brak SESSION_SECRET w zmiennych środowiskowych!");
+if (!process.env.SESSION_SECRET || !process.env.MONGO_URI) {
+    throw new Error("Brak SESSION_SECRET lub MONGO_URI w środowisku!");
 }
 
-if (!process.env.MONGO_URI) {
-    throw new Error("Brak MONGO_URI w zmiennych środowiskowych!");
-}
-
+// Ponowne użycie aktywnego klienta Mongoose zamiast otwierania nowej puli połączeń
 app.use(
     session({
         name: "fossspec.sid",
         store: MongoStore.create({
-            mongoUrl: process.env.MONGO_URI,
+            clientPromise: mongoose.connection.asPromise().then((conn) => conn.getClient()),
             collectionName: "sessions",
             ttl: 60 * 60 * 24 * 7,
             autoRemove: "native"
@@ -58,7 +57,7 @@ app.use(
         saveUninitialized: false,
         rolling: true,
         cookie: {
-            secure: "auto",
+            secure: process.env.NODE_ENV === "production",
             httpOnly: true,
             sameSite: "lax",
             maxAge: 1000 * 60 * 60 * 24 * 7
@@ -69,26 +68,24 @@ app.use(
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     max: 20,
-    message: { success: false, message: "Zbyt wiele prób. Spróbuj ponownie za chwilę." }
+    message: { success: false, message: "Zbyt wiele prób. Odczekaj 15 minut." }
 });
 app.use("/api/register", authLimiter);
 app.use("/api/login", authLimiter);
 
-app.use(express.static(path.join(__dirname, "public")));
+// Serwowanie plików statycznych z cache
+app.use(express.static(path.join(__dirname, "public"), { maxAge: "1h" }));
 
+// Trasy API
 app.use("/api/categories", categoryRoutes);
 app.use("/api/threads", threadRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api", authRoutes);
 
-app.use("/api", (req, res) => {
-    res.status(404).json({ success: false, message: "Nie znaleziono endpointu API." });
-});
-// POPRAWNE:
-app.get(/.*/, (req, res, next) => {
-    if (req.originalUrl.startsWith("/api/")) {
-        return next();
-    }
-    res.sendFile(path.join(__dirname, "public", "index.html"));
-});
+// Obsługa nieznanych tras API (404)
+app.use("/api", notFound);
+
+// Podpięcie globalnego Error Handlera
+app.use(errorHandler);
+
 module.exports = app;
